@@ -1,10 +1,12 @@
 "use client";
 
-import React, { useEffect, useState, type FormEvent } from "react";
+import React, { useEffect, useRef, useState, type FormEvent } from "react";
 import { ArrowLeft, CheckCircle2, Eye, EyeOff } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Separator } from "@/components/ui/separator";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   MIN_PASSWORD_LENGTH,
   OTP_INPUT_MAX_LENGTH,
@@ -60,6 +62,7 @@ export function InlineAuthForm({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<InlineAuthError | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const authSeqRef = useRef(0);
 
   useEffect(() => {
     if (otpCooldown <= 0 || typeof window === "undefined") return;
@@ -78,6 +81,17 @@ export function InlineAuthForm({
   }, [resetCooldown]);
 
   function switchView(next: InlineAuthView) {
+    if (busy || next === view) return;
+    authSeqRef.current += 1;
+    if (view === "reset" && next !== "reset") {
+      setResetCode("");
+      setResetPassword("");
+      setResetPasswordConfirm("");
+      setShowResetPassword(false);
+    }
+    if (view === "password" && next !== "password") {
+      setShowPassword(false);
+    }
     setError(null);
     setNotice(null);
     setView(next);
@@ -94,10 +108,12 @@ export function InlineAuthForm({
       setError({ message: "请输入有效的邮箱地址。" });
       return;
     }
+    const seq = ++authSeqRef.current;
     setError(null);
     setNotice(null);
     setBusy(true);
     const result = await startEmailCode(trimmed, undefined, fetchImpl);
+    if (seq !== authSeqRef.current) return;
     setBusy(false);
     if (!result.ok) {
       setError(result.error);
@@ -131,9 +147,11 @@ export function InlineAuthForm({
       setError({ message: "请输入 6 位数字验证码。" });
       return;
     }
+    const seq = ++authSeqRef.current;
     setError(null);
     setBusy(true);
     const result = await verifyEmailCode(trimmed, cleanedCode, fetchImpl);
+    if (seq !== authSeqRef.current) return;
     setBusy(false);
     if (!result.ok) {
       setError(result.error);
@@ -154,9 +172,11 @@ export function InlineAuthForm({
       setError({ message: "请输入登录密码。" });
       return;
     }
+    const seq = ++authSeqRef.current;
     setError(null);
     setBusy(true);
     const result = await signInWithPassword(trimmed, password, fetchImpl);
+    if (seq !== authSeqRef.current) return;
     setBusy(false);
     if (!result.ok) {
       setError(result.error);
@@ -173,10 +193,12 @@ export function InlineAuthForm({
       setError({ message: "请输入有效的邮箱地址。" });
       return;
     }
+    const seq = ++authSeqRef.current;
     setError(null);
     setNotice(null);
     setBusy(true);
     const result = await startEmailCode(trimmed, { purpose: "password_reset" }, fetchImpl);
+    if (seq !== authSeqRef.current) return;
     setBusy(false);
     if (!result.ok) {
       setError(result.error);
@@ -218,9 +240,11 @@ export function InlineAuthForm({
       setError({ message: "两次输入的密码不一致，请重新确认。" });
       return;
     }
+    const seq = ++authSeqRef.current;
     setError(null);
     setBusy(true);
     const result = await confirmPasswordReset(trimmed, cleanedCode, resetPassword, fetchImpl);
+    if (seq !== authSeqRef.current) return;
     setBusy(false);
     if (!result.ok) {
       setError(result.error);
@@ -229,6 +253,7 @@ export function InlineAuthForm({
     setResetCode("");
     setResetPassword("");
     setResetPasswordConfirm("");
+    setShowResetPassword(false);
     setNotice(null);
     setResetStep("done");
   }
@@ -261,65 +286,8 @@ export function InlineAuthForm({
     }
   }
 
-  return (
-    <div className="w-full max-w-md space-y-4" data-testid="crm-inline-auth">
-      {view !== "reset" ? (
-        <div
-          role="tablist"
-          aria-label="登录方式"
-          data-testid="crm-auth-mode-tabs"
-          className="grid grid-cols-2 gap-1 rounded-lg bg-muted p-1"
-        >
-          <button
-            type="button"
-            role="tab"
-            id="crm-auth-tab-otp"
-            aria-selected={view === "otp"}
-            aria-controls="crm-auth-panel-otp"
-            data-testid="crm-auth-tab-otp"
-            onClick={() => switchView("otp")}
-            className={
-              view === "otp"
-                ? "h-9 rounded-md border-0 bg-background px-3 text-sm font-medium text-foreground shadow-sm transition-colors"
-                : "h-9 rounded-md border-0 bg-transparent px-3 text-sm font-medium text-muted-foreground shadow-none transition-colors hover:text-foreground"
-            }
-          >
-            邮箱验证码
-          </button>
-          <button
-            type="button"
-            role="tab"
-            id="crm-auth-tab-password"
-            aria-selected={view === "password"}
-            aria-controls="crm-auth-panel-password"
-            data-testid="crm-auth-tab-password"
-            onClick={() => switchView("password")}
-            className={
-              view === "password"
-                ? "h-9 rounded-md border-0 bg-background px-3 text-sm font-medium text-foreground shadow-sm transition-colors"
-                : "h-9 rounded-md border-0 bg-transparent px-3 text-sm font-medium text-muted-foreground shadow-none transition-colors hover:text-foreground"
-            }
-          >
-            密码登录
-          </button>
-        </div>
-      ) : (
-        <div className="flex items-center justify-between gap-2">
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            data-testid="crm-auth-reset-back"
-            onClick={() => switchView("password")}
-            className="-ml-2 h-8 px-2 text-muted-foreground hover:text-foreground"
-          >
-            <ArrowLeft className="h-4 w-4" aria-hidden="true" />
-            返回登录
-          </Button>
-          <span className="text-sm font-medium text-foreground">重置登录密码</span>
-        </div>
-      )}
-
+  const statusAndError = (
+    <>
       {notice ? (
         <div role="status" data-testid="crm-auth-notice" className="inline-note text-sm">
           {notice}
@@ -348,6 +316,7 @@ export function InlineAuthForm({
                   type="button"
                   variant="link"
                   size="sm"
+                  disabled={busy}
                   data-testid="crm-auth-error-recovery"
                   onClick={() => handleRecoveryAction(error.recovery!)}
                   className="h-auto p-0 text-xs font-medium text-foreground underline underline-offset-4"
@@ -360,6 +329,7 @@ export function InlineAuthForm({
                   type="button"
                   variant="link"
                   size="sm"
+                  disabled={busy}
                   data-testid="crm-auth-error-reset-link"
                   onClick={() => switchView("reset")}
                   className="h-auto p-0 text-xs font-medium text-muted-foreground underline underline-offset-4 hover:text-foreground"
@@ -371,14 +341,49 @@ export function InlineAuthForm({
           ) : null}
         </div>
       ) : null}
+    </>
+  );
 
-      {view === "otp" ? (
-        <div
-          role="tabpanel"
-          id="crm-auth-panel-otp"
-          aria-labelledby="crm-auth-tab-otp"
-          className="space-y-3"
+  return (
+    <div className="w-full max-w-md space-y-4" data-testid="crm-inline-auth">
+      {view !== "reset" ? (
+        <Tabs
+          value={view}
+          onValueChange={(next) => {
+            if (next === "otp" || next === "password") switchView(next);
+          }}
+          className="w-full space-y-4"
         >
+          <TabsList
+            aria-label="登录方式"
+            data-testid="crm-auth-mode-tabs"
+            className="grid h-11 w-full grid-cols-2"
+          >
+            <TabsTrigger
+              value="otp"
+              disabled={busy}
+              data-testid="crm-auth-tab-otp"
+              className="h-9"
+            >
+              邮箱验证码
+            </TabsTrigger>
+            <TabsTrigger
+              value="password"
+              disabled={busy}
+              data-testid="crm-auth-tab-password"
+              className="h-9"
+            >
+              密码登录
+            </TabsTrigger>
+          </TabsList>
+
+          {statusAndError}
+
+          <TabsContent
+            value="otp"
+            forceMount
+            className="mt-0 space-y-3 data-[state=inactive]:hidden"
+          >
           {otpStep === "request" ? (
             <form onSubmit={(e) => void handleOtpRequestSubmit(e)} className="space-y-3" noValidate>
               <Input
@@ -468,19 +473,16 @@ export function InlineAuthForm({
               </Button>
             </form>
           )}
-        </div>
-      ) : null}
+          </TabsContent>
 
-      {view === "password" ? (
-        <div
-          role="tabpanel"
-          id="crm-auth-panel-password"
-          aria-labelledby="crm-auth-tab-password"
-          className="space-y-3"
-        >
+          <TabsContent
+            value="password"
+            forceMount
+            className="mt-0 space-y-3 data-[state=inactive]:hidden"
+          >
           <form onSubmit={(e) => void handlePasswordSubmit(e)} className="space-y-3" noValidate>
             <Input
-              id="crm-auth-email"
+              id="crm-auth-password-email"
               label="工作邮箱"
               type="email"
               autoComplete="email"
@@ -497,6 +499,7 @@ export function InlineAuthForm({
                   type="button"
                   variant="link"
                   size="sm"
+                  disabled={busy}
                   data-testid="crm-auth-forgot-password"
                   onClick={() => switchView("reset")}
                   className="h-auto p-0 text-xs text-muted-foreground hover:text-foreground"
@@ -517,20 +520,23 @@ export function InlineAuthForm({
                   className="pr-10"
                   required
                 />
-                <button
+                <Button
                   type="button"
+                  variant="ghost"
+                  size="icon"
+                  disabled={busy}
                   aria-label={showPassword ? "隐藏密码" : "显示密码"}
                   aria-pressed={showPassword}
                   data-testid="crm-auth-toggle-password"
                   onClick={() => setShowPassword((prev) => !prev)}
-                  className="absolute inset-y-0 right-1 my-auto inline-flex h-7 w-7 items-center justify-center rounded border-0 bg-transparent p-0 text-muted-foreground shadow-none hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                  className="absolute inset-y-0 right-1 my-auto h-8 w-8 text-muted-foreground hover:text-foreground"
                 >
                   {showPassword ? (
                     <EyeOff className="h-4 w-4" aria-hidden="true" />
                   ) : (
                     <Eye className="h-4 w-4" aria-hidden="true" />
                   )}
-                </button>
+                </Button>
               </div>
             </div>
             <Button
@@ -543,11 +549,29 @@ export function InlineAuthForm({
               {busy ? "正在登录…" : "登录并进入工作台"}
             </Button>
           </form>
-        </div>
-      ) : null}
+          </TabsContent>
+        </Tabs>
+      ) : (
+        <>
+          <div className="flex items-center justify-between gap-2">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={busy}
+              data-testid="crm-auth-reset-back"
+              onClick={() => switchView("password")}
+              className="-ml-2 h-8 px-2 text-muted-foreground hover:text-foreground"
+            >
+              <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+              返回登录
+            </Button>
+            <span className="text-sm font-medium text-foreground">重置登录密码</span>
+          </div>
 
-      {view === "reset" ? (
-        <div data-testid="crm-auth-reset-view" className="space-y-3">
+          {statusAndError}
+
+          <div data-testid="crm-auth-reset-view" className="space-y-3">
           {resetStep === "request" ? (
             <form onSubmit={(e) => void handleResetRequestSubmit(e)} className="space-y-3" noValidate>
               <Input
@@ -640,20 +664,23 @@ export function InlineAuthForm({
                     className="pr-10"
                     required
                   />
-                  <button
+                  <Button
                     type="button"
+                    variant="ghost"
+                    size="icon"
+                    disabled={busy}
                     aria-label={showResetPassword ? "隐藏新密码" : "显示新密码"}
                     aria-pressed={showResetPassword}
                     data-testid="crm-auth-toggle-reset-password"
                     onClick={() => setShowResetPassword((prev) => !prev)}
-                    className="absolute inset-y-0 right-1 my-auto inline-flex h-7 w-7 items-center justify-center rounded border-0 bg-transparent p-0 text-muted-foreground shadow-none hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                    className="absolute inset-y-0 right-1 my-auto h-8 w-8 text-muted-foreground hover:text-foreground"
                   >
                     {showResetPassword ? (
                       <EyeOff className="h-4 w-4" aria-hidden="true" />
                     ) : (
                       <Eye className="h-4 w-4" aria-hidden="true" />
                     )}
-                  </button>
+                  </Button>
                 </div>
               </div>
 
@@ -703,10 +730,12 @@ export function InlineAuthForm({
               </Button>
             </div>
           ) : null}
-        </div>
-      ) : null}
+          </div>
+        </>
+      )}
 
-      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
+      <Separator />
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <Button asChild variant="outline" size="sm">
           <a href={loginUrl} data-testid="crm-sso-login">
             通过 modelxing.com 统一账号登录
