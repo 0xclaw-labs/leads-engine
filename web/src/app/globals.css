@@ -527,6 +527,11 @@ button.primary,
   color: var(--muted);
 }
 
+.surface-state [data-state-action="true"] {
+  grid-column: 1 / -1;
+  margin-top: 0.5rem;
+}
+
 .state-mark {
   width: 2.25rem;
   height: 2.25rem;

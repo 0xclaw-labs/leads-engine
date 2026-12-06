@@ -5,11 +5,48 @@ export type CrmSessionEntry =
   | { kind: "choose"; scopes: WorkScope[] }
   | { kind: "failed"; failure: ShellEntryFailure };
 
-// Discover only the current identity's authorized memberships before choosing
-// a workspace. The ordinary scoped whoami still confirms the chosen tenant.
-export async function resolveCrmSessionEntry(
+export type SilentSsoOutcome =
+  | { kind: "authenticated" }
+  | { kind: "membership_required" }
+  | { kind: "none" };
+
+export interface ResolveCrmSessionOptions {
+  /** 允许在初次未登录时尝试一次同源静默跨产品 SSO（URL 不含 logged_out=1 与 sso_error= 时开启）。 */
+  allowSilentSso?: boolean;
+}
+
+export async function attemptSilentSso(fetchImpl: typeof fetch = fetch): Promise<SilentSsoOutcome> {
+  try {
+    const response = await fetchImpl("/api/auth/sso/silent", {
+      method: "POST",
+      credentials: "same-origin",
+      cache: "no-store",
+      headers: { accept: "application/json" },
+    });
+    if (response.status === 404) return { kind: "none" };
+    const body = (await response.json().catch(() => null)) as {
+      authenticated?: unknown;
+      reason?: unknown;
+      error?: unknown;
+    } | null;
+    if (response.ok && body?.authenticated === true) {
+      return { kind: "authenticated" };
+    }
+    if (
+      (body?.authenticated === false && body?.reason === "membership_required") ||
+      (response.status === 403 && (body?.reason === "membership_required" || body?.error === "membership_required"))
+    ) {
+      return { kind: "membership_required" };
+    }
+    return { kind: "none" };
+  } catch {
+    return { kind: "none" };
+  }
+}
+
+async function resolveCrmSessionEntryOnce(
   preferredTenant: string | null,
-  fetchImpl: typeof fetch = fetch,
+  fetchImpl: typeof fetch,
 ): Promise<CrmSessionEntry> {
   try {
     const response = await fetchImpl("/api/session/memberships", { cache: "no-store" });
@@ -41,4 +78,24 @@ export async function resolveCrmSessionEntry(
   } catch {
     return { kind: "failed", failure: "unreachable" };
   }
+}
+
+// Discover only the current identity's authorized memberships before choosing
+// a workspace. The ordinary scoped whoami still confirms the chosen tenant.
+export async function resolveCrmSessionEntry(
+  preferredTenant: string | null,
+  fetchImpl: typeof fetch = fetch,
+  options?: ResolveCrmSessionOptions,
+): Promise<CrmSessionEntry> {
+  const initial = await resolveCrmSessionEntryOnce(preferredTenant, fetchImpl);
+  if (initial.kind === "failed" && initial.failure === "unauthenticated" && options?.allowSilentSso) {
+    const silent = await attemptSilentSso(fetchImpl);
+    if (silent.kind === "authenticated") {
+      return resolveCrmSessionEntryOnce(preferredTenant, fetchImpl);
+    }
+    if (silent.kind === "membership_required") {
+      return { kind: "failed", failure: "no_scope" };
+    }
+  }
+  return initial;
 }

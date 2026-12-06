@@ -7,6 +7,7 @@
 // 也不把预览租户画成真实上下文。
 import React, { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { EcoTopNav } from "@/components/eco-nav/EcoTopNav";
+import { InlineAuthForm } from "@/components/eco-nav/InlineAuthForm";
 import { ShellWidthProvider, SurfaceState, WorkbenchChrome, useShellWidth } from "@/components/workbench/chrome";
 import { OfflineReady } from "@/components/workbench/offlineReady";
 import { CRM_TENANT_STORAGE_KEY } from "@/lib/eco-nav/crm-scope";
@@ -30,6 +31,7 @@ import {
   buildLeadsReturnUrl,
   buildPortalLoginUrl,
   parseSsoErrorReason,
+  shouldAttemptSilentSso,
   type SsoErrorReason,
 } from "@/lib/sso-entry";
 import { Button } from "@/components/ui/button";
@@ -61,7 +63,7 @@ function entryStateCopy(
       title: "请先登录后进入数海获客",
       detail: ssoError
         ? SSO_LOGIN_ERROR_DETAIL[ssoError]
-        : "请使用 modelxing.com 统一账号登录后进入工作台。",
+        : "直接使用邮箱验证码或密码登录，验证后立即进入工作台。",
     };
   }
   return {
@@ -89,16 +91,7 @@ export function CrmEntryState({
 
   const action =
     effectiveFailure === "unauthenticated" ? (
-      <div className="flex flex-wrap items-center gap-2">
-        <Button asChild size="sm">
-          <a href={loginUrl} data-testid="crm-sso-login">
-            通过 modelxing.com 统一账号登录
-          </a>
-        </Button>
-        <Button type="button" variant="outline" size="sm" onClick={onRetry}>
-          重试
-        </Button>
-      </div>
+      <InlineAuthForm loginUrl={loginUrl} onSuccess={onRetry} onRetry={onRetry} />
     ) : effectiveFailure === "no_scope" ? (
       <div className="flex flex-wrap items-center gap-2">
         <Button asChild size="sm">
@@ -198,11 +191,17 @@ export function CrmShell({
   // 会话对账票据：重试与在途请求竞态时，只采纳最新一次的结果。
   const sessionTicket = useRef(0);
 
-  const clearSsoErrorQuery = useCallback(() => {
+  const clearAuthQuery = useCallback((keys: readonly string[]) => {
     if (typeof window === "undefined") return;
     const url = new URL(window.location.href);
-    if (!url.searchParams.has("sso_error")) return;
-    url.searchParams.delete("sso_error");
+    let changed = false;
+    for (const key of keys) {
+      if (url.searchParams.has(key)) {
+        url.searchParams.delete(key);
+        changed = true;
+      }
+    }
+    if (!changed) return;
     const next = `${url.pathname}${url.search}${url.hash}`;
     window.history.replaceState(window.history.state, "", next);
   }, []);
@@ -213,10 +212,12 @@ export function CrmShell({
     const ticket = sessionTicket.current + 1;
     sessionTicket.current = ticket;
     resetCrmScopeAfterSso();
-    if (options?.clearSsoError) clearSsoErrorQuery();
+    if (options?.clearSsoError) clearAuthQuery(["sso_error"]);
+    const currentSearch = window.location.search;
     const urlSsoError = options?.clearSsoError
       ? null
-      : parseSsoErrorReason(new URLSearchParams(window.location.search).get("sso_error"));
+      : parseSsoErrorReason(new URLSearchParams(currentSearch).get("sso_error"));
+    const allowSilentSso = shouldAttemptSilentSso(currentSearch);
     setSsoError(urlSsoError);
     setReturnUrl(buildLeadsReturnUrl(window.location.href));
     const scopeEpoch = currentCrmScopeEpoch();
@@ -237,7 +238,7 @@ export function CrmShell({
       releaseCrmTenant();
       return;
     }
-    void resolveCrmSessionEntry(stored).then((result) => {
+    void resolveCrmSessionEntry(stored, fetch, { allowSilentSso }).then((result) => {
       if (sessionTicket.current !== ticket || currentCrmScopeEpoch() !== scopeEpoch) return;
       setEntryPending(false);
       if (result.kind === "failed") {
@@ -247,8 +248,8 @@ export function CrmShell({
       }
       if (urlSsoError) {
         setSsoError(null);
-        clearSsoErrorQuery();
       }
+      clearAuthQuery(["sso_error", "logged_out"]);
       setAuthenticated(true);
       setSwitcher(result.scopes);
       if (result.kind === "choose") {
@@ -259,7 +260,7 @@ export function CrmShell({
       setNickname(result.session.email || "账户");
       commitCrmTenant(result.session.memoryTenantId!);
     });
-  }, [clearSsoErrorQuery, model]);
+  }, [clearAuthQuery, model]);
 
   useEffect(() => {
     reconcileSession();
