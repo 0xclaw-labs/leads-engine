@@ -23,7 +23,16 @@ export function parseSsoErrorReason(raw: string | null | undefined): SsoErrorRea
   return SSO_ERROR_SET.has(trimmed) ? (trimmed as SsoErrorReason) : null;
 }
 
-/** 构造安全的本站回跳地址（剔除一次性 code 与历史 sso_error 参数；非本站 canonical host 回落首页）。 */
+/** 判断当前 URL 是否允许尝试跨产品静默 SSO（显式退出或刚经历 SSO 失败时不自动重登）。 */
+export function shouldAttemptSilentSso(search: string | URLSearchParams | null | undefined): boolean {
+  if (!search) return true;
+  const params = typeof search === "string" ? new URLSearchParams(search) : search;
+  if (params.get("logged_out") === "1") return false;
+  if (params.has("sso_error")) return false;
+  return true;
+}
+
+/** 构造安全的本站回跳地址（剔除一次性 code、logged_out 与历史 sso_error 参数；非本站 canonical host 回落首页）。 */
 export function buildLeadsReturnUrl(currentHref?: string | null, canonicalHost = LEADS_APP_HOST): string {
   const host = canonicalHost.trim().toLowerCase() || LEADS_APP_HOST;
   const fallback = `https://${host}/`;
@@ -37,6 +46,7 @@ export function buildLeadsReturnUrl(currentHref?: string | null, canonicalHost =
     parsed.searchParams.delete("sso_error");
     parsed.searchParams.delete("sso");
     parsed.searchParams.delete("code");
+    parsed.searchParams.delete("logged_out");
     const search = parsed.searchParams.toString();
     return `https://${host}${parsed.pathname || "/"}${search ? `?${search}` : ""}`;
   } catch {
