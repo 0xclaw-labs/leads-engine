@@ -7,6 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Separator } from "@/components/ui/separator";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { prewarmAuthChallenge } from "@/lib/altcha-client";
 import {
   MIN_PASSWORD_LENGTH,
   OTP_INPUT_MAX_LENGTH,
@@ -393,6 +394,7 @@ export function InlineAuthForm({
                 autoComplete="email"
                 placeholder="name@company.com"
                 value={email}
+                onFocus={() => prewarmAuthChallenge(fetchImpl)}
                 onChange={(e) => setEmail(e.target.value)}
                 disabled={busy}
                 required
@@ -488,6 +490,7 @@ export function InlineAuthForm({
               autoComplete="email"
               placeholder="name@company.com"
               value={email}
+              onFocus={() => prewarmAuthChallenge(fetchImpl)}
               onChange={(e) => setEmail(e.target.value)}
               disabled={busy}
               required
@@ -581,6 +584,7 @@ export function InlineAuthForm({
                 autoComplete="email"
                 placeholder="name@company.com"
                 value={email}
+                onFocus={() => prewarmAuthChallenge(fetchImpl)}
                 onChange={(e) => setEmail(e.target.value)}
                 disabled={busy}
                 required

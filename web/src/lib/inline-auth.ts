@@ -5,6 +5,8 @@
  * 会话 cookie，认证成功后无需跳转外部登录页即可进入工作台。
  */
 
+import { RETRYABLE_CHALLENGE_CODES, solveAuthChallenge } from "@/lib/altcha-client";
+
 export const OTP_LENGTH = 6;
 /** 输入框 maxLength 放宽到 12，防止粘贴带空格或短横线的验证码（如 " 123 456 "）被浏览器提前截断。 */
 export const OTP_INPUT_MAX_LENGTH = 12;
@@ -137,6 +139,20 @@ export function mapInlineAuthError(
         message: when ? `操作过于频繁，请于 ${when} 后重试。` : "操作过于频繁，请稍后再试。",
       };
     }
+    case "challenge_required":
+      return { message: "安全核验未就绪，请重试一次。" };
+    case "challenge_expired":
+      return { message: "安全核验已超时，请重试一次。" };
+    case "challenge_replayed":
+      return { message: "本次安全核验已使用，请重试一次。" };
+    case "challenge_invalid":
+      return { message: "安全核验未通过，请刷新页面后重试。" };
+    case "challenge_upgrade_required":
+      return { message: "当前网络请求较频繁，正在重新安全核验，请重试。" };
+    case "challenge_unavailable":
+      return { message: "安全核验服务暂时不可用，请稍后重试。" };
+    case "identity_busy":
+      return { message: "当前登录人数较多，请稍后重试。" };
     case "identity_unavailable":
     case "session_store_unavailable":
     case "business_session_unavailable":
@@ -179,12 +195,12 @@ export function mapInlineAuthError(
   return { message: "登录未能完成，请稍后重试。" };
 }
 
-async function postAuthJson(
+async function postAuthJsonRaw(
   path: string,
   payload: Record<string, unknown>,
   context: InlineAuthContext,
   fetchImpl: typeof fetch,
-): Promise<InlineAuthResult> {
+): Promise<{ result: InlineAuthResult; code: string }> {
   try {
     const response = await fetchImpl(path, {
       method: "POST",
@@ -197,13 +213,51 @@ async function postAuthJson(
       body: JSON.stringify(payload),
     });
     if (response.ok) {
-      return { ok: true };
+      return { result: { ok: true }, code: "" };
     }
     const body = (await response.json().catch(() => null)) as RawAuthErrorBody | null;
-    return { ok: false, error: mapInlineAuthError(context, response.status, body) };
+    const code = typeof body?.error === "string" ? body.error.trim() : "";
+    return {
+      result: { ok: false, error: mapInlineAuthError(context, response.status, body) },
+      code,
+    };
   } catch {
-    return { ok: false, error: mapInlineAuthError(context, 0, null) };
+    return { result: { ok: false, error: mapInlineAuthError(context, 0, null) }, code: "" };
   }
+}
+
+async function postAuthJson(
+  path: string,
+  payload: Record<string, unknown>,
+  context: InlineAuthContext,
+  fetchImpl: typeof fetch,
+): Promise<InlineAuthResult> {
+  const { result } = await postAuthJsonRaw(path, payload, context, fetchImpl);
+  return result;
+}
+
+async function postAuthJsonWithChallenge(
+  path: string,
+  payload: Record<string, unknown>,
+  context: InlineAuthContext,
+  fetchImpl: typeof fetch,
+): Promise<InlineAuthResult> {
+  const attempt = async (forceFresh: boolean) => {
+    const challenge = await solveAuthChallenge({ fetchImpl, forceFresh });
+    const body = challenge ? { ...payload, challenge } : payload;
+    const { result, code } = await postAuthJsonRaw(path, body, context, fetchImpl);
+    return { result, code, hadChallenge: Boolean(challenge) };
+  };
+
+  const first = await attempt(false);
+  if (first.result.ok) {
+    return first.result;
+  }
+  if (first.hadChallenge && RETRYABLE_CHALLENGE_CODES.has(first.code)) {
+    const retry = await attempt(true);
+    return retry.result;
+  }
+  return first.result;
 }
 
 export async function startEmailCode(
@@ -216,7 +270,7 @@ export async function startEmailCode(
     ? { email: trimmed, purpose: options.purpose }
     : { email: trimmed };
   const context: InlineAuthContext = options?.purpose === "password_reset" ? "reset_start" : "otp_start";
-  return postAuthJson("/api/auth/email/code/start", payload, context, fetchImpl);
+  return postAuthJsonWithChallenge("/api/auth/email/code/start", payload, context, fetchImpl);
 }
 
 export async function verifyEmailCode(
@@ -237,7 +291,7 @@ export async function signInWithPassword(
   password: string,
   fetchImpl: typeof fetch = fetch,
 ): Promise<InlineAuthResult> {
-  return postAuthJson(
+  return postAuthJsonWithChallenge(
     "/api/auth/password",
     { email: email.trim(), password },
     "password",
@@ -251,7 +305,7 @@ export async function confirmPasswordReset(
   password: string,
   fetchImpl: typeof fetch = fetch,
 ): Promise<InlineAuthResult> {
-  return postAuthJson(
+  return postAuthJsonWithChallenge(
     "/api/auth/password/reset/confirm",
     { email: email.trim(), code: sanitizeOtpInput(code), password },
     "reset_confirm",

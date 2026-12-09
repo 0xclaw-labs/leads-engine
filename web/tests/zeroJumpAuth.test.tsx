@@ -1,4 +1,5 @@
 import React from "react";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
@@ -145,11 +146,15 @@ describe("页内登录 / 注册 / 重置密码客户端与粘贴安全 OTP", () 
     expect(isValidAuthEmail("not-an-email")).toBe(false);
   });
 
-  it("所有认证请求均走同源端点并携带 credentials: same-origin", async () => {
+  it("所有认证请求均走同源端点并携带 credentials: same-origin（challenge 404 时静默省略）", async () => {
     const calls: Array<{ url: string; method?: string; credentials?: RequestCredentials; body: unknown }> = [];
     const okFetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "/api/auth/challenge") {
+        return new Response("Not Found", { status: 404 });
+      }
       calls.push({
-        url: String(input),
+        url,
         method: init?.method,
         credentials: init?.credentials,
         body: init?.body ? JSON.parse(String(init.body)) : null,
@@ -224,9 +229,111 @@ describe("页内登录 / 注册 / 重置密码客户端与粘贴安全 OTP", () 
     const offline = mapInlineAuthError("password", 0, null);
     expect(offline.message).toContain("检查网络");
 
-    for (const item of [badCreds, expired, otpDisabled, disabled, rateLimited, offline]) {
-      expect(item.message).not.toMatch(/HTTP|\b401\b|\b403\b|\b429\b|\b500\b|invalid_|email_code_/i);
+    const challengeRequired = mapInlineAuthError("otp_start", 400, { error: "challenge_required" });
+    expect(challengeRequired.message).toContain("安全核验");
+
+    const challengeInvalid = mapInlineAuthError("password", 400, { error: "challenge_invalid" });
+    expect(challengeInvalid.message).toContain("安全核验");
+
+    const challengeReplayed = mapInlineAuthError("otp_start", 400, { error: "challenge_replayed" });
+    expect(challengeReplayed.message).toContain("安全核验");
+
+    const challengeUnavailable = mapInlineAuthError("password", 503, { error: "challenge_unavailable" });
+    expect(challengeUnavailable.message).toContain("安全核验");
+
+    for (const item of [
+      badCreds,
+      expired,
+      otpDisabled,
+      disabled,
+      rateLimited,
+      offline,
+      challengeRequired,
+      challengeInvalid,
+      challengeReplayed,
+      challengeUnavailable,
+    ]) {
+      expect(item.message).not.toMatch(/HTTP|\b401\b|\b403\b|\b429\b|\b500\b|\b503\b|invalid_|email_code_|challenge_/i);
     }
+  });
+
+  it("实时 ALTCHA challenge：startEmailCode / signInWithPassword / confirmPasswordReset 均求解并附带合法 challenge 载荷", async () => {
+    const makeChallenge = (salt: string, secretNumber: number, signature: string) => ({
+      algorithm: "SHA-256",
+      salt,
+      challenge: createHash("sha256").update(`${salt}${secretNumber}`).digest("hex"),
+      maxnumber: 200,
+      signature,
+      tier: 0,
+      expiresAt: new Date(Date.now() + 180_000).toISOString(),
+    });
+
+    const issued = [
+      makeChallenge("salt-otp:", 17, "sig-otp"),
+      makeChallenge("salt-pw-1:", 42, "sig-pw-1"),
+      makeChallenge("salt-pw-2:", 88, "sig-pw-2"),
+      makeChallenge("salt-reset:", 9, "sig-reset"),
+    ];
+    let challengeIndex = 0;
+    let passwordAttempts = 0;
+    const posted: Array<{ url: string; body: Record<string, unknown> }> = [];
+
+    const liveFetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "/api/auth/challenge") {
+        expect(init?.method).toBe("GET");
+        const ch = issued[challengeIndex++];
+        return Response.json(ch);
+      }
+      const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+      posted.push({ url, body });
+      if (url === "/api/auth/password" && passwordAttempts++ === 0) {
+        return Response.json({ error: "challenge_replayed" }, { status: 400 });
+      }
+      return Response.json({ ok: true });
+    });
+
+    expect(await startEmailCode("alice@company.com", undefined, liveFetch as typeof fetch)).toEqual({ ok: true });
+    expect(await signInWithPassword("alice@company.com", "Secret123!", liveFetch as typeof fetch)).toEqual({
+      ok: true,
+    });
+    expect(
+      await confirmPasswordReset("alice@company.com", "123456", "NewSecret123!", liveFetch as typeof fetch),
+    ).toEqual({ ok: true });
+
+    expect(posted).toHaveLength(4);
+    expect(posted.map((p) => p.url)).toEqual([
+      "/api/auth/email/code/start",
+      "/api/auth/password",
+      "/api/auth/password",
+      "/api/auth/password/reset/confirm",
+    ]);
+
+    const expectedSolutions = [
+      { salt: "salt-otp:", number: 17, signature: "sig-otp" },
+      { salt: "salt-pw-1:", number: 42, signature: "sig-pw-1" },
+      { salt: "salt-pw-2:", number: 88, signature: "sig-pw-2" },
+      { salt: "salt-reset:", number: 9, signature: "sig-reset" },
+    ];
+    posted.forEach((entry, idx) => {
+      expect(typeof entry.body.challenge).toBe("string");
+      const decoded = JSON.parse(
+        Buffer.from(String(entry.body.challenge), "base64").toString("utf8"),
+      ) as {
+        algorithm: string;
+        challenge: string;
+        number: number;
+        salt: string;
+        signature: string;
+      };
+      expect(decoded.algorithm).toBe("SHA-256");
+      expect(decoded.salt).toBe(expectedSolutions[idx].salt);
+      expect(decoded.number).toBe(expectedSolutions[idx].number);
+      expect(decoded.signature).toBe(expectedSolutions[idx].signature);
+      expect(decoded.challenge).toBe(
+        createHash("sha256").update(`${decoded.salt}${decoded.number}`).digest("hex"),
+      );
+    });
   });
 });
 
@@ -293,5 +400,9 @@ describe("CrmEntryState 与 InlineAuthForm 零跳转渲染", () => {
     expect(shell).toContain("allowSilentSso");
     expect(shell).toContain("InlineAuthForm");
     expect(shell).toContain("onSuccess={onRetry}");
+
+    const form = readFileSync("src/components/eco-nav/InlineAuthForm.tsx", "utf8");
+    expect(form).toContain("prewarmAuthChallenge");
+    expect(form).toContain("onFocus");
   });
 });
